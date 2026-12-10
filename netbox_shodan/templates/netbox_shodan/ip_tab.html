@@ -1,0 +1,46 @@
+{% extends 'generic/object.html' %}
+{% load helpers %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        {% if error %}
+        <div class="alert alert-warning"><i class="mdi mdi-alert"></i> Shodan lookup failed: {{ error }}</div>
+        {% elif not row %}
+        <p class="text-muted"><i class="mdi mdi-check-circle-outline"></i> Shodan has no open ports or CVEs for <code>{{ ip }}</code>.</p>
+        {% else %}
+        <div class="card mb-3">
+            <div class="card-header">
+                <h5 class="card-title mb-0">
+                    <i class="mdi mdi-earth"></i> {{ ip }} as Shodan sees it
+                    <span class="badge text-bg-secondary ms-2">{% if source == "scan" %}from scan {{ snap.finished|slice:":16"|cut:"T" }}{% else %}live lookup{% endif %}</span>
+                    {% if row.host.last_update %}<span class="badge text-bg-light">Shodan crawl {{ row.host.last_update|slice:":10" }}</span>{% endif %}
+                </h5>
+            </div>
+            <div class="card-body">
+                <table class="table table-sm attr-table">
+                    <tr><th scope="row">Open ports</th><td>{% for p in row.host.ports %}<span class="badge bg-secondary-subtle text-body border font-monospace fw-normal">{{ p }}</span> {% endfor %}</td></tr>
+                    <tr><th scope="row">Software</th><td>{% for s in row.products %}<div>{{ s }}</div>{% empty %}<span class="text-muted">&mdash;</span>{% endfor %}</td></tr>
+                    <tr><th scope="row">Reverse DNS</th><td>{% if row.ptr %}{{ row.ptr }}{% else %}<span class="text-muted">no PTR</span>{% endif %}</td></tr>
+                    <tr><th scope="row">Hostnames</th><td>{% for h in row.hostnames %}<div>{{ h }}</div>{% empty %}<span class="text-muted">&mdash;</span>{% endfor %}</td></tr>
+                    {% if row.host.tags %}<tr><th scope="row">Shodan tags</th><td>{% for t in row.host.tags %}<span class="badge text-bg-secondary">{{ t }}</span> {% endfor %}</td></tr>{% endif %}
+                </table>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header">
+                <h5 class="card-title mb-0"><i class="mdi mdi-shield-alert-outline"></i> CVEs <span class="badge text-bg-primary ms-2">{{ row.cves|length }}</span>
+                {% if row.kev %}<span class="badge text-bg-danger">{{ row.kev }} KEV</span>{% endif %}</h5>
+            </div>
+            <div class="card-body">
+                <p class="small text-muted">Shodan infers CVEs from the software version it sees; confirm against the real patch level.</p>
+                {% include 'netbox_shodan/_cves.html' with cves=row.cves show_summary=True %}
+            </div>
+        </div>
+        {% endif %}
+        <a class="btn btn-sm btn-outline-secondary" href="?live=1"><i class="mdi mdi-refresh"></i> Live lookup</a>
+        <a class="btn btn-sm btn-outline-secondary" href="https://www.shodan.io/host/{{ ip }}" target="_blank" rel="noopener"><i class="mdi mdi-open-in-new"></i> Open in Shodan</a>
+        <a class="btn btn-sm btn-outline-secondary" href="{% url 'plugins:netbox_shodan:exposure' %}"><i class="mdi mdi-earth"></i> Exposure report</a>
+    </div>
+</div>
+{% endblock %}

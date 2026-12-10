@@ -1,0 +1,139 @@
+{% extends 'base/layout.html' %}
+{% load helpers %}
+
+{% block title %}Internet Exposure{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <div class="card mb-3">
+            <div class="card-body d-flex flex-wrap align-items-center gap-3">
+                <div>
+                    {% if snap %}
+                    <strong>Last scan:</strong> {{ snap.finished|slice:":16"|cut:"T" }}
+                    &middot; {{ snap.checked }} addresses via <code>{{ snap.source }}</code>
+                    &middot; <strong>{{ rows|length }}</strong> visible on the internet
+                    {% if unknown %}&middot; <span class="badge text-bg-warning">{{ unknown }} not in NetBox</span>{% endif %}
+                    {% if stale %}<span class="badge text-bg-warning ms-1">Stale</span>{% endif %}
+                    {% else %}
+                    <span class="text-muted">No scan yet.</span>
+                    {% endif %}
+                    <div class="small text-muted">
+                        <span title="PLUGINS_CONFIG prefixes">Config:</span> {% for p in scope.config_prefixes %}<code>{{ p }}</code> {% empty %}none{% endfor %}
+                        {% if scope.tag %}&middot; Tag
+                            {% if tag_obj %}<a href="{{ tag_obj.get_absolute_url }}"><code>{{ scope.tag }}</code></a>{% else %}<code>{{ scope.tag }}</code> <span class="text-warning" title="Create this tag in NetBox and add it to prefixes or IP addresses to include them">(tag not created yet)</span>{% endif %}:
+                            {% for p in scope.tagged_prefixes %}<a href="{% url 'ipam:prefix_list' %}?q={{ p }}"><code>{{ p }}</code></a> {% endfor %}
+                            {% if scope.tagged_addresses %}{{ scope.tagged_addresses|length }} IP{{ scope.tagged_addresses|length|pluralize }}{% endif %}
+                            {% if not scope.tagged_prefixes and not scope.tagged_addresses %}none{% endif %}
+                        {% endif %}
+                        {% if scope.include_ipam_public %}&middot; every public IP in IPAM{% endif %}
+                        {% if job.next %}&middot; next run {{ job.next.scheduled|date:"Y-m-d H:i" }}{% endif %}
+                        {% if job.last %}&middot; last job <a href="{{ job.last.get_absolute_url }}">{{ job.last.get_status_display }}</a>{% endif %}
+                    </div>
+                </div>
+                {% if can_scan %}
+                <form method="post" action="{% url 'plugins:netbox_shodan:scan' %}" class="ms-auto">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-primary" {% if job.pending %}disabled{% endif %}>
+                        <i class="mdi mdi-radar"></i> {% if job.pending %}Scan queued&hellip;{% else %}Scan now{% endif %}
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if changes %}
+        <div class="card mb-3">
+            <div class="card-header"><h5 class="card-title mb-0"><i class="mdi mdi-swap-horizontal"></i> Changes since the previous scan <span class="badge text-bg-primary ms-2">{{ changes|length }}</span></h5></div>
+            <div class="card-body">
+                <table class="table table-sm align-middle mb-0">
+                    <thead><tr><th>Address</th><th>Change</th><th>Items</th></tr></thead>
+                    <tbody>
+                    {% for c in changes %}
+                    <tr>
+                        <td><code>{{ c.ip }}</code></td>
+                        <td>
+                            {% if c.kind == "new_host" %}<span class="badge text-bg-danger">Newly visible</span>
+                            {% elif c.kind == "gone_host" %}<span class="badge text-bg-success">No longer visible</span>
+                            {% elif c.kind == "new_ports" %}<span class="badge text-bg-warning">New ports</span>
+                            {% elif c.kind == "closed_ports" %}<span class="badge text-bg-success">Closed ports</span>
+                            {% elif c.kind == "new_vulns" %}<span class="badge text-bg-danger">New CVEs</span>
+                            {% else %}<span class="badge text-bg-success">CVEs gone</span>{% endif %}
+                        </td>
+                        <td>{{ c.items|join:", " }}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if snap %}
+        <div class="card mb-3">
+            <div class="card-header"><h5 class="card-title mb-0"><i class="mdi mdi-earth"></i> Visible on the internet</h5></div>
+            <div class="card-body">
+                {% if rows %}
+                <div class="table-responsive">
+                    <table class="table table-hover">
+                        <thead><tr><th>Address</th><th>NetBox</th><th>Ports</th><th>Software</th><th>Hostnames</th><th style="min-width: 20rem">CVEs</th></tr></thead>
+                        <tbody>
+                        {% for r in rows %}
+                        <tr>
+                            <td>
+                                <a href="https://www.shodan.io/host/{{ r.ip }}" target="_blank" rel="noopener" title="Open in Shodan"><code>{{ r.ip }}</code></a>
+                                {% if r.ptr %}<div class="small text-muted" title="Reverse DNS (PTR) from the NetBox server's resolver"><i class="mdi mdi-dns-outline"></i> {{ r.ptr }}</div>{% endif %}
+                                {% for t in r.host.tags %}<span class="badge text-bg-secondary">{{ t }}</span> {% endfor %}
+                            </td>
+                            <td>
+                                {% for m in r.matches %}
+                                <div>
+                                    <a href="{{ m.ip.get_absolute_url }}">{{ m.ip.address }}</a>
+                                    {% if m.owner %}&rarr; <a href="{{ m.owner.get_absolute_url }}">{{ m.owner }}</a>{% endif %}
+                                    {% if m.ip.dns_name %}<div class="small text-muted">{{ m.ip.dns_name }}</div>{% endif %}
+                                    {% if m.ip.description %}<div class="small text-muted text-truncate" style="max-width: 22rem" title="{{ m.ip.description }}">{{ m.ip.description }}</div>{% endif %}
+                                </div>
+                                {% empty %}
+                                <span class="badge text-bg-warning">Not in NetBox</span>
+                                {% if r.add_url %}<a class="btn btn-sm btn-outline-primary ms-1" href="{{ r.add_url }}" title="Open a prefilled IP address form"><i class="mdi mdi-plus-thick"></i> Add</a>{% endif %}
+                                {% endfor %}
+                            </td>
+                            <td class="text-nowrap">{% for p in r.host.ports %}<span class="badge bg-secondary-subtle text-body border font-monospace fw-normal">{{ p }}</span>{% if not forloop.last %} {% endif %}{% endfor %}</td>
+                            <td class="small">{% for s in r.products %}<div>{{ s }}</div>{% empty %}<span class="text-muted">&mdash;</span>{% endfor %}</td>
+                            <td class="small">
+                                {% for h in r.hostnames %}<div>{{ h }}</div>{% empty %}
+                                {% if r.isp_names %}<span class="text-muted" title="{{ r.isp_names|join:', ' }}">ISP rDNS only</span>{% else %}<span class="text-muted">&mdash;</span>{% endif %}
+                                {% endfor %}
+                            </td>
+                            <td>
+                                {% if r.cves %}
+                                <div class="mb-1">
+                                    {% if r.kev %}<span class="badge text-bg-danger">{{ r.kev }} KEV</span>{% endif %}
+                                    {% if r.high %}<span class="badge text-bg-warning">{{ r.high }} high</span>{% endif %}
+                                    <span class="badge text-bg-secondary">{{ r.cves|length }} total</span>
+                                </div>
+                                {% include 'netbox_shodan/_cves.html' with cves=r.cves_top compact=True %}
+                                {% if r.cves_rest %}
+                                <details class="small"><summary class="text-muted">+{{ r.cves_rest|length }} more</summary>
+                                    {% include 'netbox_shodan/_cves.html' with cves=r.cves_rest compact=True %}
+                                </details>
+                                {% endif %}
+                                {% else %}<span class="text-muted">&mdash;</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                <p class="text-muted mb-0"><i class="mdi mdi-check-circle-outline"></i> Shodan sees nothing open on the checked addresses.</p>
+                {% endif %}
+                {% if snap.errors %}
+                <details class="mt-2 small"><summary>{{ snap.errors|length }} lookup error(s)</summary>{% for e in snap.errors %}<div><code>{{ e }}</code></div>{% endfor %}</details>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

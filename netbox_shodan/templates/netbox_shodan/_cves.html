@@ -1,0 +1,9 @@
+{% for c in cves %}
+<div class="{% if compact %}small text-nowrap lh-lg{% else %}mb-1{% endif %}">
+    <a href="https://nvd.nist.gov/vuln/detail/{{ c.id }}" target="_blank" rel="noopener"{% if c.summary %} title="{{ c.summary }}"{% endif %}><code>{{ c.id }}</code></a>
+    {% if c.kev %}<span class="badge text-bg-danger" title="On CISA's Known Exploited Vulnerabilities list">KEV</span>{% endif %}
+    {% if c.cvss %}<span class="badge {% if c.cvss >= 9 %}text-bg-danger{% elif c.cvss >= 7 %}text-bg-warning{% elif c.cvss >= 4 %}text-bg-info{% else %}text-bg-secondary{% endif %}">{{ c.cvss }}</span>{% endif %}
+    {% if c.epss and c.epss >= 0.01 %}<span class="badge text-bg-light" title="EPSS: probability of exploitation in the next 30 days">EPSS {{ c.epss|floatformat:2 }}</span>{% endif %}
+    {% if show_summary and c.summary %}<div class="small text-muted">{{ c.summary }}</div>{% endif %}
+</div>
+{% empty %}<span class="text-muted">&mdash;</span>{% endfor %}
