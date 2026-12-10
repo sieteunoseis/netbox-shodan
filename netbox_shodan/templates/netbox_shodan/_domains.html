@@ -1,0 +1,96 @@
+{% if not domains %}
+<div class="card">
+    <div class="card-body text-muted">
+        {% if scope.domains %}No certificate names yet: they are pulled on the next scan.
+        {% else %}No domains configured. Set <code>domains</code> in <code>PLUGINS_CONFIG["netbox_shodan"]</code> to list the hostnames public certificates reveal for them.{% endif %}
+    </div>
+</div>
+{% endif %}
+{% for d in domains %}
+<div class="card mb-3">
+    <div class="card-header">
+        <h5 class="card-title mb-0">
+            <i class="mdi mdi-certificate-outline"></i> {{ d.domain }}
+            <span class="badge text-bg-secondary ms-2">{{ d.total }} certificate names</span>
+            {% if d.entry.wildcards %}<span class="badge text-bg-light" title="{{ d.entry.wildcards|join:', ' }}">{{ d.entry.wildcards|length }} wildcard{{ d.entry.wildcards|length|pluralize }}</span>{% endif %}
+        </h5>
+    </div>
+    <div class="card-body">
+        <div class="small text-muted mb-3">
+            Names on unexpired public certificates (Certificate Transparency{% if d.entry.source %}, via <code>{{ d.entry.source }}</code>{% endif %}{% if d.entry.ct_fetched %}, pulled {{ d.entry.ct_fetched|slice:":16"|cut:"T" }}{% endif %}{% if d.entry.complete is False and d.entry.names %}, <span class="text-warning" title="The source's free quota ran out mid-pull; names from earlier pulls are kept">partial</span>{% endif %}),
+            resolved through public DNS{% if d.entry.resolved %} at {{ d.entry.resolved|slice:":16"|cut:"T" }}{% endif %}. This is how Shodan and other scanners find your hostnames.
+            {% if d.entry.error %}<div class="text-warning"><i class="mdi mdi-alert"></i> Last certificate pull failed, previous list kept: {{ d.entry.error }}</div>{% endif %}
+        </div>
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            <span class="badge text-bg-primary">{{ d.groups.ours|length }} in your ranges</span>
+            <span class="badge text-bg-info">{{ d.groups.external|length }} hosted elsewhere</span>
+            {% if d.groups.private %}<span class="badge text-bg-warning" title="Public DNS hands out private addresses">{{ d.groups.private|length }} public DNS &rarr; private IP</span>{% endif %}
+            <span class="badge text-bg-secondary">{{ d.groups.unresolved|length }} no public DNS</span>
+        </div>
+
+        {% if d.groups.ours %}
+        <h6>In your ranges <span class="small text-muted fw-normal">(public IPs inside prefixes tagged <code>{{ scope.tag }}</code> or configured; these addresses are scanned)</span></h6>
+        <div class="table-responsive mb-3">
+            <table class="table table-sm table-hover">
+                <thead><tr><th>Name</th><th>Address</th><th>NetBox</th><th>Shodan</th></tr></thead>
+                <tbody>
+                {% for r in d.groups.ours %}
+                {% for a in r.addresses %}
+                <tr>
+                    <td>{% if forloop.first %}{{ r.name }}{% if r.cnames %}<div class="small text-muted">&rarr; {{ r.cnames|join:" → " }}</div>{% endif %}{% endif %}</td>
+                    <td><a href="https://www.shodan.io/host/{{ a.ip }}" target="_blank" rel="noopener"><code>{{ a.ip }}</code></a></td>
+                    <td>{% if a.netbox %}<a href="{{ a.netbox.get_absolute_url }}">{{ a.netbox.address }}</a>{% else %}<span class="badge text-bg-warning">Not in NetBox</span>{% endif %}</td>
+                    <td class="text-nowrap">
+                        {% if a.ports %}{% for p in a.ports %}<span class="badge bg-secondary-subtle text-body border font-monospace fw-normal">{{ p }}</span> {% endfor %}{% if a.vulns %}<span class="badge text-bg-danger">{{ a.vulns }} CVE{{ a.vulns|pluralize }}</span>{% endif %}
+                        {% elif a.scanned %}<span class="text-muted">nothing open</span>
+                        {% else %}<span class="text-muted">not scanned yet</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if d.groups.external %}
+        <details class="mb-3" {% if d.groups.external|length <= 25 %}open{% endif %}>
+            <summary><strong>Hosted elsewhere</strong> <span class="small text-muted">({{ d.groups.external|length }}: CDNs, SaaS and other providers; listed, not scanned)</span></summary>
+            <div class="table-responsive mt-2">
+                <table class="table table-sm">
+                    <thead><tr><th>Name</th><th>Provider</th><th>CNAME</th><th>Addresses</th></tr></thead>
+                    <tbody>
+                    {% for r in d.groups.external %}
+                    <tr>
+                        <td>{{ r.name }}</td>
+                        <td>{% if r.provider %}<span class="badge text-bg-info">{{ r.provider }}</span>{% else %}<span class="text-muted">&mdash;</span>{% endif %}</td>
+                        <td class="small text-muted">{{ r.cnames|join:" → "|default:"—" }}</td>
+                        <td class="small font-monospace">{{ r.ips|join:", " }}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </details>
+        {% endif %}
+
+        {% if d.groups.private %}
+        <details class="mb-3">
+            <summary><strong>Public DNS points at private addresses</strong> <span class="small text-muted">({{ d.groups.private|length }}: leaks internal addressing)</span></summary>
+            <table class="table table-sm mt-2"><tbody>
+            {% for r in d.groups.private %}<tr><td>{{ r.name }}</td><td class="small font-monospace">{{ r.ips|join:", " }}</td></tr>{% endfor %}
+            </tbody></table>
+        </details>
+        {% endif %}
+
+        {% if d.groups.unresolved %}
+        <details>
+            <summary><strong>No public DNS</strong> <span class="small text-muted">({{ d.groups.unresolved|length }}: internal-only or retired names; public only because their certificate is)</span></summary>
+            <div class="small mt-2" style="columns: 18rem;">
+                {% for r in d.groups.unresolved %}<div>{{ r.name }}{% if r.status == "error" %} <span class="text-warning" title="Public DNS lookup failed">?</span>{% endif %}</div>{% endfor %}
+            </div>
+        </details>
+        {% endif %}
+    </div>
+</div>
+{% endfor %}

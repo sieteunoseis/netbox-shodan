@@ -3,12 +3,13 @@ NetBox Shodan Plugin
 
 The internet's view of your public address space: open ports, software and CVEs
 reported by Shodan (free InternetDB, or the Shodan API with a membership key),
-with CVE severity from CVEDB. Read-only: never writes to NetBox objects.
+with CVE severity from CVEDB. Discovers hostnames for your domains from Certificate Transparency logs.
+Read-only: never writes to NetBox objects.
 """
 
 from netbox.plugins import PluginConfig
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 
 class ShodanConfig(PluginConfig):
@@ -33,7 +34,16 @@ class ShodanConfig(PluginConfig):
         "prefixes": [],
         # ...and every address in NetBox prefixes, plus every NetBox IP address, carrying this tag (slug).
         # The plugin never creates the tag; add it in NetBox to opt prefixes/IPs in. "" disables.
+        # A prefix bigger than max_hosts (e.g. a /16) is not swept: it marks the range as yours, so addresses
+        # found inside it through IPAM or certificate names are checked.
         "tag": "internet-exposed",
+        # Domains to discover hostnames for from Certificate Transparency logs (crt.sh / Cert Spotter), resolved
+        # through public DNS-over-HTTPS. Names landing in your ranges are scanned too.
+        "domains": [],
+        # Optional SSLMate Cert Spotter API key (the free tier without one allows only a few pages an hour).
+        "certspotter_api_key": "",
+        # Pull certificate names at most this often; DNS is re-resolved on every scan.
+        "ct_refresh_hours": 20,
         # Also check every public (globally routable) IP address recorded in NetBox IPAM.
         "include_ipam_public": True,
         # Refuse to sweep more than this many addresses in one scan.

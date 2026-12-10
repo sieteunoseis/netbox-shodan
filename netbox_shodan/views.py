@@ -19,6 +19,8 @@ from utilities.views import ViewTab, register_model_view
 
 from .scan import (
     cve_details,
+    domain_addresses,
+    latest_domains,
     latest_snapshot,
     lookup_one,
     netbox_matches,
@@ -65,7 +67,7 @@ def _parent_prefix(ip, prefixes):
     return best
 
 
-def _add_url(ip, host, ptr, parent):
+def _add_url(ip, host, dns_name, parent):
     """Prefilled NetBox 'add IP address' form for an address Shodan found but IPAM lacks."""
     ports = ", ".join(str(p) for p in host.get("ports", []))
     params = {
@@ -74,8 +76,8 @@ def _add_url(ip, host, ptr, parent):
         "description": f"Found by Shodan: ports {ports}"[:200],
         "return_url": reverse("plugins:netbox_shodan:exposure"),
     }
-    if ptr:
-        params["dns_name"] = ptr
+    if dns_name:
+        params["dns_name"] = dns_name
     if parent and parent.vrf_id:
         params["vrf"] = parent.vrf_id
     if parent and parent.tenant_id:
@@ -83,15 +85,17 @@ def _add_url(ip, host, ptr, parent):
     return reverse("ipam:ipaddress_add") + "?" + urlencode(params)
 
 
-def _host_row(ip, host, matches, high, ptr=""):
+def _host_row(ip, host, matches, high, ptr="", cert_names=()):
     cves = cve_details(host.get("vulns", []))
     names = _hostnames(host.get("hostnames", []))
+    cert_names = sorted(set(cert_names))
     return {
         "ip": ip,
         "host": host,
         "ptr": ptr,
         "matches": [{"ip": m, "owner": _owner(m)} for m in matches],
-        "hostnames": [n for n in names if n != ptr],
+        "cert_names": cert_names,
+        "hostnames": [n for n in names if n != ptr and n not in cert_names],
         "isp_names": [n for n in host.get("hostnames", []) if n not in names],
         "products": _products(host),
         "cves": cves,
@@ -100,6 +104,54 @@ def _host_row(ip, host, matches, high, ptr=""):
         "kev": sum(1 for c in cves if c.get("kev")),
         "high": sum(1 for c in cves if (c.get("cvss") or 0) >= high),
     }
+
+
+def _domain_view(domains, snap, index):
+    """Per configured domain: counts plus rows grouped for the Domains tab."""
+    if not domains:
+        return []
+    hosts = (snap or {}).get("hosts", {})
+    checked = set((snap or {}).get("checked_ips", []))
+    out = []
+    for name, entry in domains.get("domains", {}).items():
+        groups = {"ours": [], "external": [], "private": [], "unresolved": []}
+        for row in entry.get("rows", []):
+            row = dict(row)
+            if row["kind"] == "ours":
+                row["addresses"] = [
+                    {
+                        "ip": ip,
+                        "ports": hosts.get(ip, {}).get("ports", []),
+                        "vulns": len(hosts.get(ip, {}).get("vulns", [])),
+                        "scanned": ip in checked,
+                        "netbox": index.get(ip, [None])[0],
+                    }
+                    for ip in row["ours"]
+                ]
+                row["exposed"] = any(a["ports"] for a in row["addresses"])
+            groups[row["kind"]].append(row)
+        groups["ours"].sort(key=lambda r: (not r["exposed"], r["name"]))
+        groups["external"].sort(key=lambda r: (r["provider"] or "~", r["name"]))
+        out.append(
+            {
+                "domain": name,
+                "entry": entry,
+                "groups": groups,
+                "total": len(entry.get("rows", [])),
+            }
+        )
+    return out
+
+
+def _worker_running() -> bool:
+    """True when an RQ worker listens on the queue jobs go to (a second instance sharing the DB may have none)."""
+    try:
+        from django_rq import get_queue
+        from rq import Worker
+
+        return Worker.count(queue=get_queue("default")) > 0  # NetBox queues jobs without an object on "default"
+    except Exception:
+        return True  # can't tell: don't block the button
 
 
 def _job_state():
@@ -122,12 +174,14 @@ class ExposureView(LoginRequiredMixin, PermissionRequiredMixin, View):
     def get(self, request):
         conf = plugin_settings()
         snap = latest_snapshot()
+        domains = latest_domains()
+        cert_ips = domain_addresses(domains)
+        index = netbox_matches(set(snap["hosts"] if snap else []) | set(cert_ips))
         rows, changes, stale = [], [], False
         if snap:
-            index = netbox_matches(snap["hosts"].keys())
             ptrs = reverse_dns(snap["hosts"].keys())
             rows = [
-                _host_row(ip, h, index.get(ip, []), conf["high_cvss"], ptrs.get(ip, ""))
+                _host_row(ip, h, index.get(ip, []), conf["high_cvss"], ptrs.get(ip, ""), cert_ips.get(ip, []))
                 for ip, h in snap["hosts"].items()
             ]
             if request.user.has_perm("ipam.add_ipaddress"):
@@ -139,7 +193,8 @@ class ExposureView(LoginRequiredMixin, PermissionRequiredMixin, View):
                         q = q | Prefix.objects.filter(prefix__net_contains_or_equals=r["ip"])
                     prefixes = list(q.distinct().only("id", "prefix", "vrf_id", "tenant_id"))
                 for r in unknown:
-                    r["add_url"] = _add_url(r["ip"], r["host"], r["ptr"], _parent_prefix(r["ip"], prefixes))
+                    dns_name = r["ptr"] or (r["cert_names"][0] if r["cert_names"] else "")
+                    r["add_url"] = _add_url(r["ip"], r["host"], dns_name, _parent_prefix(r["ip"], prefixes))
             rows.sort(key=lambda r: (-r["kev"], -r["high"], ipaddress.ip_address(r["ip"])))
             changes = snap.get("changes", [])
             finished = datetime.fromisoformat(snap["finished"])
@@ -155,6 +210,9 @@ class ExposureView(LoginRequiredMixin, PermissionRequiredMixin, View):
             "tag_obj": Tag.objects.filter(slug=conf["tag"]).first() if conf.get("tag") else None,
             "job": _job_state(),
             "can_scan": request.user.has_perm("ipam.change_ipaddress"),
+            "worker": _worker_running(),
+            "domains": _domain_view(domains, snap, index),
+            "tab": request.GET.get("tab", "hosts"),
         }
         return render(request, self.template_name, context)
 
@@ -166,7 +224,13 @@ class ScanNowView(LoginRequiredMixin, PermissionRequiredMixin, View):
         from .jobs import ShodanScanJob
 
         state = _job_state()
-        if state["pending"]:
+        if not _worker_running():
+            messages.error(
+                request,
+                "No NetBox worker is running on this instance, so a queued scan would never start. "
+                "Run 'manage.py shodan_scan' instead.",
+            )
+        elif state["pending"]:
             messages.info(request, "A Shodan scan is already queued or running.")
         else:
             ShodanScanJob.enqueue(user=request.user)

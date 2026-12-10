@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+### Added
+- Domains tab: hostnames for configured `domains` from Certificate Transparency (crt.sh, Cert Spotter), resolved through public DNS-over-HTTPS, grouped as in your ranges / hosted elsewhere (provider from CNAME) / public DNS to private IP / no public DNS.
+- Certificate names that resolve into your ranges are added to the scan and shown on host rows; they prefill the DNS name on "Add".
+- Settings `domains`, `certspotter_api_key`, `ct_refresh_hours`; `shodan_scan --domains-only` and `--refresh-ct`.
+- "No worker" state on the scan button when the instance has no RQ worker, instead of queuing a job that never runs.
+
+### Changed
+- Tagged or configured prefixes larger than `max_hosts` no longer fail the scan: they mark your ranges without being swept.
+- Hosts and Domains are tabs in one card.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

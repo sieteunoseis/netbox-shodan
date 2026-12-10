@@ -9,12 +9,14 @@ import logging
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
 
 from .diff import diff_hosts
+from .domains import CTRateLimited, classify, ct_names, resolve_all
 from .sources import (
     RateLimited,
     _session,
@@ -23,7 +25,7 @@ from .sources import (
     shodan_has_membership,
     shodan_hosts,
 )
-from .targets import expand
+from .targets import expand, split_prefixes
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ PREVIOUS_KEY = f"{PLUGIN}:previous"
 HOST_KEY = f"{PLUGIN}:host:"
 CVE_KEY = f"{PLUGIN}:cve:"
 PTR_KEY = f"{PLUGIN}:ptr:"
+DOMAINS_KEY = f"{PLUGIN}:domains"
 HOST_TIMEOUT = 86400
 
 
@@ -96,32 +99,111 @@ def scope(conf: dict) -> dict:
     """What a scan covers: config prefixes, tagged prefixes/IPs, and (optionally) public IPAM addresses."""
     tag = tagged(conf)
     config_prefixes = [str(p) for p in conf.get("prefixes") or []]
+    tagged_prefixes = [p for p in tag["prefixes"] if p not in config_prefixes]
+    sweep, ranges = split_prefixes(config_prefixes + tagged_prefixes, conf["max_hosts"])
     return {
         "config_prefixes": config_prefixes,
         "tag": conf.get("tag") or "",
-        "tagged_prefixes": [p for p in tag["prefixes"] if p not in config_prefixes],
+        "tagged_prefixes": tagged_prefixes,
         "tagged_addresses": tag["addresses"],
+        "sweep": sweep,
+        "ranges": ranges,
+        "range_only": [r for r in ranges if r not in sweep],
         "include_ipam_public": bool(conf.get("include_ipam_public")),
+        "domains": list(conf.get("domains") or []),
     }
 
 
-def targets(conf: dict, index: dict, sc: dict | None = None) -> list:
-    """Addresses to check: hosts in config + tagged prefixes, tagged IPs, plus public IPAM addresses."""
+def domain_addresses(domains: dict | None) -> dict:
+    """{ip: [names]} for certificate names that resolve publicly into your ranges."""
+    out = {}
+    for d in (domains or {}).get("domains", {}).values():
+        for row in d.get("rows", []):
+            for ip in row.get("ours", []):
+                out.setdefault(ip, []).append(row["name"])
+    return out
+
+
+def targets(conf: dict, index: dict, sc: dict | None = None, domains: dict | None = None) -> list:
+    """Addresses to check: every host in sweepable config/tagged prefixes, tagged IPs, public IPAM addresses,
+    and addresses that certificate names for your domains resolve to inside your ranges."""
     sc = sc or scope(conf)
     addresses = list(sc["tagged_addresses"])
     if sc["include_ipam_public"]:
         addresses += list(index)
-    return expand(sc["config_prefixes"] + sc["tagged_prefixes"], addresses, conf["max_hosts"])
+    addresses += list(domain_addresses(domains))
+    return expand(sc["sweep"], addresses, conf["max_hosts"])
 
 
-def run_scan(log=None) -> dict:
+def refresh_domains(conf: dict, sc: dict, log=None, session=None, force_ct: bool = False) -> dict | None:
+    """Pull certificate names for each configured domain (at most every ct_refresh_hours), resolve them through
+    public DNS, classify against your ranges, and store the result. Keeps the last good name list when CT fails."""
+    log = log or logger
+    domains = sc.get("domains") or []
+    if not domains:
+        return None
+    session = session or _session()
+    old = cache.get(DOMAINS_KEY) or {}
+    now = timezone.now()
+    result = {"updated": now.isoformat(), "domains": {}}
+    for domain in domains:
+        prev = old.get("domains", {}).get(domain, {})
+        entry = {
+            "names": prev.get("names", []),
+            "wildcards": prev.get("wildcards", []),
+            "source": prev.get("source", ""),
+            "complete": prev.get("complete", False),
+            "ct_fetched": prev.get("ct_fetched"),
+            "error": "",
+        }
+        age_ok = entry["ct_fetched"] and now - datetime.fromisoformat(entry["ct_fetched"]) < timedelta(
+            hours=conf["ct_refresh_hours"]
+        )
+        if force_ct or not age_ok or not entry["names"]:
+            try:
+                hosts, wild, source, complete = ct_names(
+                    domain, session=session, certspotter_key=conf["certspotter_api_key"]
+                )
+                if not complete:  # partial pull: names don't vanish just because the quota ran out
+                    hosts |= set(entry["names"])
+                    wild |= set(entry["wildcards"])
+                entry.update(
+                    names=sorted(hosts),
+                    wildcards=sorted(wild),
+                    source=source,
+                    complete=complete,
+                    ct_fetched=now.isoformat(),
+                )
+                log.info(f"{domain}: {len(hosts)} certificate names from {source}{'' if complete else ' (partial)'}")
+            except (CTRateLimited, Exception) as exc:
+                entry["error"] = str(exc)[:300]
+                log.warning(f"{domain}: certificate names unavailable ({exc}); using the previous list")
+        resolved = resolve_all(entry["names"], session=session) if entry["names"] else {}
+        entry["rows"] = classify(resolved, sc["ranges"])
+        entry["resolved"] = now.isoformat()
+        counts = {}
+        for row in entry["rows"]:
+            counts[row["kind"]] = counts.get(row["kind"], 0) + 1
+        entry["counts"] = counts
+        log.info(f"{domain}: resolved {len(resolved)} names: {counts}")
+        result["domains"][domain] = entry
+    cache.set(DOMAINS_KEY, result, None)
+    return result
+
+
+def latest_domains():
+    return cache.get(DOMAINS_KEY)
+
+
+def run_scan(log=None, force_ct: bool = False) -> dict:
     """Look up every target, store the snapshot, return a summary for the job log."""
     log = log or logger
     conf = plugin_settings()
     index = netbox_index()
     sc = scope(conf)
-    ips = targets(conf, index, sc)
     session = _session()
+    domains = refresh_domains(conf, sc, log=log, session=session, force_ct=force_ct)
+    ips = targets(conf, index, sc, domains)
     started = timezone.now()
     use_api = shodan_has_membership(conf.get("api_key"), session=session)
     source = "shodan" if use_api else "internetdb"
@@ -157,6 +239,7 @@ def run_scan(log=None) -> dict:
         "finished": timezone.now().isoformat(),
         "source": source,
         "checked": len(ips),
+        "checked_ips": ips,
         "complete": complete,
         "scope": sc,
         "hosts": hosts,

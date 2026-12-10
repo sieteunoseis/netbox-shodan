@@ -22,11 +22,12 @@
                         <span title="PLUGINS_CONFIG prefixes">Config:</span> {% for p in scope.config_prefixes %}<code>{{ p }}</code> {% empty %}none{% endfor %}
                         {% if scope.tag %}&middot; Tag
                             {% if tag_obj %}<a href="{{ tag_obj.get_absolute_url }}"><code>{{ scope.tag }}</code></a>{% else %}<code>{{ scope.tag }}</code> <span class="text-warning" title="Create this tag in NetBox and add it to prefixes or IP addresses to include them">(tag not created yet)</span>{% endif %}:
-                            {% for p in scope.tagged_prefixes %}<a href="{% url 'ipam:prefix_list' %}?q={{ p }}"><code>{{ p }}</code></a> {% endfor %}
+                            {% for p in scope.tagged_prefixes %}<a href="{% url 'ipam:prefix_list' %}?q={{ p }}"><code>{{ p }}</code></a>{% if p in scope.range_only %} <span class="text-muted" title="Larger than max_hosts: not swept; addresses inside it found through IPAM or certificate names are checked">(range)</span>{% endif %} {% endfor %}
                             {% if scope.tagged_addresses %}{{ scope.tagged_addresses|length }} IP{{ scope.tagged_addresses|length|pluralize }}{% endif %}
                             {% if not scope.tagged_prefixes and not scope.tagged_addresses %}none{% endif %}
                         {% endif %}
                         {% if scope.include_ipam_public %}&middot; every public IP in IPAM{% endif %}
+                        {% if scope.domains %}&middot; certificate names for {% for d in scope.domains %}<code>{{ d }}</code> {% endfor %}{% endif %}
                         {% if job.next %}&middot; next run {{ job.next.scheduled|date:"Y-m-d H:i" }}{% endif %}
                         {% if job.last %}&middot; last job <a href="{{ job.last.get_absolute_url }}">{{ job.last.get_status_display }}</a>{% endif %}
                     </div>
@@ -34,9 +35,15 @@
                 {% if can_scan %}
                 <form method="post" action="{% url 'plugins:netbox_shodan:scan' %}" class="ms-auto">
                     {% csrf_token %}
+                    {% if not worker %}
+                    <button type="button" class="btn btn-outline-secondary" disabled title="No NetBox worker on this instance: run manage.py shodan_scan">
+                        <i class="mdi mdi-radar"></i> No worker
+                    </button>
+                    {% else %}
                     <button type="submit" class="btn btn-primary" {% if job.pending %}disabled{% endif %}>
                         <i class="mdi mdi-radar"></i> {% if job.pending %}Scan queued&hellip;{% else %}Scan now{% endif %}
                     </button>
+                    {% endif %}
                 </form>
                 {% endif %}
             </div>
@@ -69,9 +76,26 @@
         </div>
         {% endif %}
 
+
+
+        <ul class="nav nav-tabs mb-3" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link {% if tab != 'domains' %}active{% endif %}" data-bs-toggle="tab" data-bs-target="#tab-hosts" type="button" role="tab">
+                    <i class="mdi mdi-earth"></i> Hosts {% if snap %}<span class="badge text-bg-secondary">{{ rows|length }}</span>{% endif %}
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link {% if tab == 'domains' %}active{% endif %}" data-bs-toggle="tab" data-bs-target="#tab-domains" type="button" role="tab">
+                    <i class="mdi mdi-certificate-outline"></i> Domains {% for d in domains %}<span class="badge text-bg-secondary">{{ d.total }}</span>{% endfor %}
+                </button>
+            </li>
+        </ul>
+
+        <div class="tab-content">
+            <div class="tab-pane fade {% if tab != 'domains' %}show active{% endif %}" id="tab-hosts" role="tabpanel">
         {% if snap %}
         <div class="card mb-3">
-            <div class="card-header"><h5 class="card-title mb-0"><i class="mdi mdi-earth"></i> Visible on the internet</h5></div>
+
             <div class="card-body">
                 {% if rows %}
                 <div class="table-responsive">
@@ -101,8 +125,9 @@
                             <td class="text-nowrap">{% for p in r.host.ports %}<span class="badge bg-secondary-subtle text-body border font-monospace fw-normal">{{ p }}</span>{% if not forloop.last %} {% endif %}{% endfor %}</td>
                             <td class="small">{% for s in r.products %}<div>{{ s }}</div>{% empty %}<span class="text-muted">&mdash;</span>{% endfor %}</td>
                             <td class="small">
-                                {% for h in r.hostnames %}<div>{{ h }}</div>{% empty %}
-                                {% if r.isp_names %}<span class="text-muted" title="{{ r.isp_names|join:', ' }}">ISP rDNS only</span>{% else %}<span class="text-muted">&mdash;</span>{% endif %}
+                                {% for h in r.cert_names %}<div title="Public certificate name that resolves here"><i class="mdi mdi-certificate-outline text-muted"></i> {{ h }}</div>{% endfor %}
+                                {% for h in r.hostnames %}<div>{{ h }}</div>{% empty %}{% if not r.cert_names %}
+                                {% if r.isp_names %}<span class="text-muted" title="{{ r.isp_names|join:', ' }}">ISP rDNS only</span>{% else %}<span class="text-muted">&mdash;</span>{% endif %}{% endif %}
                                 {% endfor %}
                             </td>
                             <td>
@@ -134,6 +159,13 @@
             </div>
         </div>
         {% endif %}
+            {% if not snap %}<div class="card"><div class="card-body text-muted">No scan yet.</div></div>{% endif %}
+            </div>
+            <div class="tab-pane fade {% if tab == 'domains' %}show active{% endif %}" id="tab-domains" role="tabpanel">
+                {% include 'netbox_shodan/_domains.html' %}
+            </div>
+
+        </div>
     </div>
 </div>
 {% endblock %}
