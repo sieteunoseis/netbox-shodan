@@ -5,12 +5,21 @@ from netbox.jobs import JobRunner, system_job
 
 from .scan import run_scan
 
-SCAN_INTERVAL = int(settings.PLUGINS_CONFIG.get("netbox_shodan", {}).get("scan_interval", 1440) or 0)
+_CONF = settings.PLUGINS_CONFIG.get("netbox_shodan", {})
+SCAN_INTERVAL = int(_CONF.get("scan_interval", 1440) or 0)
+# A sweep of a few hundred addresses at the InternetDB pace takes several minutes; RQ's default is 300 seconds.
+JOB_TIMEOUT = int(_CONF.get("job_timeout", 7200) or 7200)
 
 
 class ShodanScanJob(JobRunner):
     class Meta:
         name = "Shodan exposure scan"
+
+    @classmethod
+    def enqueue(cls, *args, **kwargs):
+        # Every path (Scan now, system schedule, reschedule) goes through here; RQ reads job_timeout.
+        kwargs.setdefault("job_timeout", JOB_TIMEOUT)
+        return super().enqueue(*args, **kwargs)
 
     def run(self, *args, **kwargs):
         self.job.data = run_scan(log=self.logger)

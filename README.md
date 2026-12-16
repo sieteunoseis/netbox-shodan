@@ -71,6 +71,7 @@ Restart NetBox and the worker. The report is under **Plugins → Internet Exposu
 | `include_ipam_public` | `True` | Also check every globally routable IP in IPAM |
 | `max_hosts` | `4096` | Refuse a scan larger than this |
 | `scan_interval` | `1440` | Background scan interval in minutes, `0` for manual only. Set `0` on a second instance that shares the database |
+| `job_timeout` | `7200` | Seconds a background scan may run before the worker stops it |
 | `internetdb_delay` | `1.2` | Seconds between InternetDB calls |
 | `timeout` | `15` | HTTP timeout in seconds |
 | `cve_cache_timeout` | `604800` | Seconds to cache CVE detail |

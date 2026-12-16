@@ -9,7 +9,7 @@ Read-only: never writes to NetBox objects.
 
 from netbox.plugins import PluginConfig
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 
 class ShodanConfig(PluginConfig):
@@ -50,6 +50,8 @@ class ShodanConfig(PluginConfig):
         "max_hosts": 4096,
         # Background scan interval in minutes (0 = manual only). Set 0 on a second instance sharing the database.
         "scan_interval": 1440,
+        # Seconds a background scan may run before the worker kills it (RQ's own default is 300).
+        "job_timeout": 7200,
         # Seconds between InternetDB calls (it rate-limits bursts with HTTP 429).
         "internetdb_delay": 1.2,
         "timeout": 15,

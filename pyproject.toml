@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "netbox-shodan"
-version = "0.2.0"
+version = "0.2.1"
 description = "NetBox plugin showing the internet's view of your public IPs: open ports, software and CVEs from Shodan InternetDB / Shodan API, with CVE detail from CVEDB"
 readme = "README.md"
 license = {text = "Apache-2.0"}
